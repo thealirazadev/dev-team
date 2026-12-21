@@ -52,3 +52,28 @@ read-only root, dropped capabilities, and the workspace as the only writable mou
 The release approval carries a SHA-256 of every file. Deploy checks them again, so nothing that
 changed after review is shipped. Deployers stop at a local branch; pushing and merging stay with
 the team's normal process.
+
+## Two toolchains, one set of rules
+
+Node projects follow the same rules as Python ones: tests only under `tests/` (as `*.test.js`),
+only QA writes them, the fixer can't touch them, and the plan is rejected without them. The
+runner picks pytest or `node --test` from the plan. Node gets a heap cap instead of an
+address-space limit, because V8 reserves far more address space than it uses.
+
+## A pull request, not a merge
+
+The GitHub deployer stops at a draft pull request. Reviewing generated code in the review screen
+is one check; the repository's own CI and branch protection are another, and they should still
+run. The branch starts from the remote's current base, so the diff is only this release.
+
+## Tokens stay out of git's files and argv
+
+The GitHub token reaches git through `GIT_CONFIG_*` environment variables as an HTTP header. It
+never appears in the remote URL, `.git/config`, a command line (visible in process lists) or an
+error message.
+
+## Sandbox tested for real
+
+A sandbox that has never run anything is a guess. CI builds `sandbox.Dockerfile` and runs a
+Python and a Node project in it, including a test that fails if the container can reach the
+network.

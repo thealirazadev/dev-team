@@ -31,21 +31,26 @@ from teamcore import (
     as_prompt,
 )
 
-from .runner import Runner, TestResult
-from .workspace import FileSet, Owner, Plan, PlanRejected, Workspace
+from .runner import Runner, TestResult, summarize
+from .workspace import FileSet, Language, Owner, Plan, PlanRejected, Workspace
 
 ARCHITECT = Agent(
     "architect",
-    """You are the architect for a small Python project. From the brief, plan the files: source
-under a package folder, any HTML/CSS/JS under web/, and tests under tests/ as test_*.py.
-Assign each file an owner: backend (Python source), frontend (web assets), tests (QA).
-Keep it small: the fewest files that do the job well. Standard library plus pytest only.""",
+    """You are the architect for a small project. Choose the language the brief asks for:
+python (the default) or node. Then plan the files.
+- python: source under a package folder, tests under tests/ as test_*.py (pytest).
+- node: ES modules (.mjs) under src/, tests under tests/ as *.test.mjs using node:test and
+  node:assert.
+Any HTML/CSS/browser JS goes under web/. Assign each file an owner: backend (source), frontend
+(web assets), tests (QA). Keep it small: the fewest files that do the job well. Standard library
+only (plus pytest for Python): there is no package install.""",
     Plan,
 )
 BACKEND = Agent(
     "backend",
     """You are the backend engineer. Write the complete contents of the files assigned to you,
-following the plan. Typed, readable Python 3.12, standard library only. Write only your files.""",
+following the plan: typed, readable Python 3.12, or modern JavaScript ES modules for Node 22, in
+the plan's language. Standard library only. Write only your files.""",
     FileSet,
 )
 FRONTEND = Agent(
@@ -57,9 +62,9 @@ Write only your files.""",
 )
 QA = Agent(
     "qa",
-    """You are QA. Write pytest tests for the plan and the code given: the main behaviour, edge
-cases and error handling. Tests must be deterministic and need no network.
-Write only test files.""",
+    """You are QA. Write tests for the plan and the code given: pytest for Python, node:test with
+node:assert/strict for Node. Cover the main behaviour, edge cases and error handling. Tests must
+be deterministic and need no network. Write only test files.""",
     FileSet,
 )
 FIXER = Agent(
@@ -76,6 +81,7 @@ class Release(BaseModel):
 
     run_id: str
     brief: str
+    language: Language = Language.PYTHON
     workspace: str
     files: dict[str, str]
     test_summary: str
@@ -151,7 +157,7 @@ class DevTeam:
         if missing := workspace.missing():
             notes.append(f"missing files: {missing}")
 
-        result = self._test(workspace)
+        result = self._test(workspace, plan.language)
         tries = 0
         while not result.passed and tries < self.max_fix_tries:
             tries += 1
@@ -160,25 +166,26 @@ class DevTeam:
                 as_prompt(plan=plan, files=workspace.read(), test_output=result.output),
             )
             notes += workspace.write(fix, {Owner.BACKEND, Owner.FRONTEND})[1]
-            result = self._test(workspace)
+            result = self._test(workspace, plan.language)
 
         if not result.passed:
             return BuildResult(run_id, "tests_failing", workspace.root, tries, None, result, notes)
         release = Release(
             run_id=run_id,
             brief=brief,
+            language=plan.language,
             workspace=str(workspace.root),
             files=workspace.digest(),
-            test_summary=result.output.strip().splitlines()[-1] if result.output.strip() else "",
+            test_summary=summarize(result.output, plan.language),
         )
         request = self.approvals.request("release", f"run {run_id}: {plan.summary[:80]}", release)
         return BuildResult(
             run_id, "awaiting_review", workspace.root, tries, request.id, result, notes
         )
 
-    def _test(self, workspace: Workspace) -> TestResult:
-        with self.tracer.span("tests", workspace=workspace.root.name) as span:
-            result = self.runner.run(workspace.root)
+    def _test(self, workspace: Workspace, language: Language) -> TestResult:
+        with self.tracer.span("tests", workspace=workspace.root.name, language=language) as span:
+            result = self.runner.run(workspace.root, language)
             span.set(
                 passed=result.passed, exit_code=result.exit_code, seconds=round(result.seconds, 2)
             )

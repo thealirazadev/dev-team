@@ -14,8 +14,18 @@ from pathlib import Path, PurePosixPath
 from pydantic import BaseModel, Field
 
 ALLOWED_SUFFIXES = frozenset(
-    {".py", ".html", ".css", ".js", ".md", ".toml", ".txt", ".json", ".cfg", ".ini"}
+    {".py", ".html", ".css", ".js", ".mjs", ".cjs", ".md", ".toml", ".txt", ".json", ".cfg", ".ini"}
 )
+NODE_TEST_SUFFIXES = (".test.js", ".test.mjs", ".test.cjs")
+
+
+class Language(StrEnum):
+    """The toolchain a project is built and tested with."""
+
+    PYTHON = "python"  # pytest, tests/test_*.py
+    NODE = "node"  # node:test, tests/*.test.js
+
+
 MAX_FILE_BYTES = 200_000
 
 
@@ -33,6 +43,9 @@ class FileSpec(BaseModel):
 
 class Plan(BaseModel):
     summary: str
+    language: Language = Field(
+        Language.PYTHON, description="python (pytest) or node (node:test, ES modules)"
+    )
     folders: list[str] = Field(default_factory=list)
     files: list[FileSpec] = Field(max_length=25)
 
@@ -50,10 +63,14 @@ class PlanRejected(Exception):
     """The architect's plan breaks a rule; the run stops before anything is written."""
 
 
-def is_test_path(path: str) -> bool:
+def is_test_path(path: str, language: Language = Language.PYTHON) -> bool:
     parts = PurePosixPath(path).parts
     name = parts[-1]
-    return parts[0] == "tests" and (
+    if parts[0] != "tests":
+        return False
+    if language is Language.NODE:
+        return name.endswith(NODE_TEST_SUFFIXES)
+    return name.endswith(".py") and (
         name.startswith("test_") or name in {"conftest.py", "__init__.py"}
     )
 
@@ -81,9 +98,11 @@ def validate_plan(plan: Plan) -> Plan:
         if spec.path in seen:
             problems.append(f"{spec.path} is listed twice")
         seen.add(spec.path)
-        if spec.owner is Owner.TESTS and not is_test_path(spec.path):
-            problems.append(f"{spec.path}: tests live in tests/ as test_*.py")
-        if spec.owner is not Owner.TESTS and is_test_path(spec.path):
+        test_path = is_test_path(spec.path, plan.language)
+        if spec.owner is Owner.TESTS and not test_path:
+            where = "*.test.js" if plan.language is Language.NODE else "test_*.py"
+            problems.append(f"{spec.path}: tests live in tests/ as {where}")
+        if spec.owner is not Owner.TESTS and (test_path or spec.path.startswith("tests/")):
             problems.append(f"{spec.path}: only QA writes tests")
     if not any(s.owner is Owner.TESTS for s in plan.files):
         problems.append("the plan has no test files")

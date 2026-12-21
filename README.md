@@ -1,7 +1,8 @@
 # dev-team
 
 A small software team: an architect plans, backend and frontend builders write in parallel, QA
-writes tests that really run, a fixer gets three tries, and a person reviews before deploy.
+writes tests that really run (pytest for Python, `node:test` for Node), a fixer gets three tries,
+and a person reviews before anything ships as a pull request.
 
 ```mermaid
 flowchart LR
@@ -10,12 +11,12 @@ flowchart LR
     PV -- rejected --> X[plan_rejected]
     PV --> BE[Backend builder] & FE[Frontend builder]
     BE & FE --> QA[QA agent<br/>writes tests]
-    QA --> RUN[Runner<br/>pytest, limits or Docker]
+    QA --> RUN[Runner<br/>pytest or node --test<br/>limits or Docker sandbox]
     RUN -- fail --> FX[Fixer agent<br/>code only, 3 tries max]
     FX --> RUN
     RUN -- still failing --> TF[tests_failing]
     RUN -- pass --> REV[(Release approval<br/>sha256 of every file)]
-    REV -- approved, unchanged --> DEP[Deploy<br/>folder or new git branch]
+    REV -- reviewed in the<br/>review screen --> DEP[Deploy<br/>GitHub pull request,<br/>git branch or folder]
 ```
 
 ## Guardrails
@@ -32,21 +33,66 @@ flowchart LR
   leak into generated code), sets a timeout and CPU, memory and file-size limits. For
   model-written code in production use `--docker`: no network, read-only root, dropped
   capabilities, pids and memory caps, and the workspace as the only writable mount. Build the
-  image from `sandbox.Dockerfile`.
+  image from `sandbox.Dockerfile` (Python with pytest, and Node 22); CI builds it and runs real
+  Python and Node projects in it, including a check that the network is unreachable.
+- **"No tests ran" is a failure.** pytest exits non-zero when it collects nothing; a Node run
+  that reports zero tests is treated the same way.
 - **Review binds to the exact files.** A green build becomes an approval carrying the SHA-256 of
   every file. `deploy` refuses if the approval is missing or used, or if any file changed after
-  review. Deployers copy into a folder or commit to a new local branch; pushing and merging stay
-  with your normal process.
+  review. The GitHub deployer pushes a branch based on the current base branch and opens a draft
+  pull request; it never merges, so branch protection and your CI still decide. The review
+  screen flags any file that changed since the build.
 
 ## Run it
 
 ```bash
 uv run dev-team build "A slugify(text) helper with a tiny demo page"     # or @brief.md
+uv run dev-team build "A Node module that parses durations like 1h30m"   # Node project
 uv run dev-team review
 uv run dev-team show <id>
 uv run dev-team approve <id> --by "Your Name"
-uv run dev-team deploy <id> --git ../my-repo        # or --to ./out
+uv run dev-team deploy <id> --github owner/repo --repo ../my-repo     # opens a draft PR
+uv run dev-team deploy <id> --git ../my-repo        # or a local branch, or --to ./out
 ```
+
+### Review screen
+
+```bash
+APPROVERS="ar:a-long-random-token-1" uv run dev-team serve
+```
+
+`/approvals` (HTTP Basic: reviewer name and token) lists releases waiting for review; each
+release page shows the brief, the test result and every file, with Approve and Reject.
+`/api/approvals` offers the same decisions as JSON with the reviewer's token as a bearer token.
+Form posts carry a per-reviewer HMAC token and must come from the same origin. Set
+`DATABASE_URL` to Postgres when the review screen and `build` run on different machines.
+
+### Sandbox
+
+```bash
+docker build -f sandbox.Dockerfile -t dev-team-sandbox:latest .
+uv run dev-team build --docker "..."
+```
+
+## Integrations
+
+| Piece | Production | Demo and tests |
+| --- | --- | --- |
+| Test runs | Docker sandbox (no network, read-only, capped) with pytest and Node 22 | local subprocess with limits; CI also runs the sandbox for real |
+| Deploys | GitHub: branch push and a draft pull request through the REST API | a real bare git remote plus a recorded API response; local branch; folder |
+| Approvals | Postgres | SQLite |
+| Telemetry | OTLP to any OpenTelemetry collector | JSON lines |
+
+For `--github`, set `GITHUB_TOKEN` to a fine-grained token limited to that one repository with
+read and write access to contents and pull requests. The token reaches git as an
+environment-only header, never the remote URL, `.git/config` or a process argument.
+
+## What still needs your credentials
+
+- `LLM_*`: a model endpoint and key. The offline evals run real tests on scripted builds; how
+  well a given model plans and writes code is only measured once it runs on your key.
+- `GITHUB_TOKEN` for `deploy --github`. The push is tested against a real git remote and the pull
+  request call against GitHub's documented API shape, not your repository.
 
 ## Evals
 
@@ -58,7 +104,7 @@ doesn't own, path traversal in a plan, and a plan without tests.
 
 ```bash
 uv sync
-uv run pytest                      # 64 tests, no network or API key needed
+uv run pytest                      # no network or API key needed
 uv run dev-team eval                  # offline eval set
 cp .env.example .env               # then set LLM_* to use a real model
 docker build -t dev-team . && docker run --rm dev-team eval
@@ -66,25 +112,34 @@ docker build -t dev-team . && docker run --rm dev-team eval
 
 ## Under the hood: teamcore
 
-`src/teamcore` is the small core shared by all five agent repos. It is vendored (copied in) so
-this repo's tests, CI and image depend on nothing outside it.
+`src/teamcore` is the small core shared by all five agent repos. It is vendored (copied in, the
+same in every repo) so this repo's tests, CI and image depend on nothing outside it.
 
 - **Models propose, code decides.** An `Agent` takes instructions and returns one validated
   pydantic object; a reply that fails validation goes back once with the error. Agents never act.
   Code checks their output against what was really retrieved, fetched or computed, and only code
   performs side effects.
 - **Approvals are a gate in code.** `ApprovalStore.consume(request_id, payload)` succeeds only if
-  a named person approved that exact payload (it is bound to a SHA-256 of it) and nobody has used
-  the approval. Editing after approval voids it; consuming is one conditional `UPDATE`, so two
-  workers can't both act.
-- **Budgets.** Every run has a cap on model calls (and optionally tokens); revise loops have
-  fixed caps on top.
-- **Tracing.** Each run is a tree of spans with OpenTelemetry's fields (agent calls with token
-  counts, tool calls, checks, side effects), written as JSON lines after emails, phone numbers
-  and card-like numbers are masked.
+  a named person approved that exact payload (bound to its SHA-256) and nobody has used the
+  approval. Editing after approval voids it; consuming is one conditional `UPDATE`, so two workers
+  can't both act. Reviewers decide in a web screen or over a JSON API (see below).
+- **Storage on SQLite or Postgres.** Every store uses SQLAlchemy Core. `DATABASE_URL` takes a
+  SQLite path for one host or a `postgresql://` URL for anything shared; CI runs the store tests on
+  both.
+- **Budgets and caps.** Every run has a cap on model calls (and optionally tokens); revise loops
+  have fixed caps on top. The model client caps in-flight calls per process.
+- **Retries where they belong.** Model and third-party HTTP calls retry 429s, 5xx and timeouts
+  with backoff, jitter and `Retry-After`; other errors fail at once with the status.
+- **Observability.** Every step is a span and every model call records latency, tokens and outcome.
+  Set `OTEL_EXPORTER_OTLP_ENDPOINT` and traces and metrics go to any OpenTelemetry collector;
+  `deploy/` has a collector config, a Prometheus config and alert rules. Emails, phone numbers and
+  card-like numbers are masked before anything leaves the process.
+- **Secrets from files.** Any secret setting also reads `<NAME>_FILE` (Docker and Kubernetes
+  secrets), which wins over the variable.
+- **HTTP services.** Shared building blocks: bearer auth, rate limits stored in the database (so
+  they hold across replicas), `/healthz` and `/readyz`, and strict security headers.
 - **Any OpenAI-compatible model.** `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY` select OpenAI,
-  [llm-gateway](https://github.com/thealirazadev/llm-gateway), vLLM or Ollama. Rate limits and
-  server errors are retried with backoff and `Retry-After`.
+  [llm-gateway](https://github.com/thealirazadev/llm-gateway), vLLM or Ollama.
 - **Offline tests and evals.** `ScriptedLLM` replays fixed replies per agent, so every test and
   eval runs in CI with no network or API key.
 
@@ -96,8 +151,9 @@ uv run mypy                        # strict
 uv run pytest --cov=dev_team --cov=teamcore
 ```
 
-CI runs lint and strict typing, the tests on Python 3.12 and 3.13 with a 95% coverage floor, the
-eval set, and a Docker build that runs the evals inside the image.
+CI runs lint and strict typing, the tests on Python 3.12 and 3.13 against Postgres with a 95%
+coverage floor, the eval set, a Docker build that runs the evals inside the image, and a sandbox
+job that builds `sandbox.Dockerfile` and runs Python and Node projects in it.
 
 ## Related
 
