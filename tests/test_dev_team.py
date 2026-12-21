@@ -95,6 +95,14 @@ def test_workspace_ownership(tmp_path: Path) -> None:
     assert written == ["slugs/__init__.py"] and len(refused) == 3
     assert ws.missing() == ["tests/test_slugs.py"]
     assert list(ws.digest()) == ["slugs/__init__.py"]
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.py"
+    (tmp_path / "slugs" / "__init__.py").unlink()
+    (tmp_path / "slugs" / "__init__.py").symlink_to(outside)
+    _, refused = ws.write(
+        FileSet(files=[FileContent(path="slugs/__init__.py", content="x = 2\n")]),
+        {Owner.BACKEND},
+    )
+    assert "a link is in the way" in refused[0] and not outside.exists()
 
 
 def test_local_runner_scrubs_env_and_times_out(
@@ -114,9 +122,43 @@ def test_local_runner_scrubs_env_and_times_out(
 
 
 def test_docker_command_is_locked_down(tmp_path: Path) -> None:
-    command = DockerRunner().command(tmp_path)
+    command = DockerRunner().command(tmp_path, name="run-1")
     for flag in ["--network", "none", "--read-only", "--cap-drop", "ALL", "--pids-limit"]:
         assert flag in command
+    assert command[command.index("--memory-swap") + 1] == "1g"
+    assert command[command.index("--name") + 1] == "run-1"
+    assert DockerRunner().command(tmp_path)[command.index("--name") + 1].startswith("dev-team-")
+    with pytest.raises(ValueError, match="512m"):
+        DockerRunner(memory="1.5g")
+
+
+def test_timeout_kills_everything_the_tests_started(tmp_path: Path) -> None:
+    """A test that starts a background process can't leave it running after a timeout."""
+    import os
+    import time
+
+    (tmp_path / "tests").mkdir()
+    pid_file = tmp_path / "child.pid"
+    (tmp_path / "tests" / "test_spawn.py").write_text(
+        "import subprocess, time\n\n"
+        "def test_spawn():\n"
+        "    child = subprocess.Popen(['sleep', '60'])\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "    time.sleep(30)\n"
+    )
+    result = LocalRunner(timeout=3).run(tmp_path)
+    assert not result.passed and "TIMEOUT" in result.output
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        raise AssertionError("the background process outlived the timeout")
 
 
 async def test_offline_evals_pass() -> None:
@@ -151,6 +193,71 @@ async def test_deploy_requires_approval_and_unchanged_files(tmp_path: Path) -> N
         (workspace / "slugs" / "__init__.py").write_text("print('changed after review')\n")
         with pytest.raises(NotApproved, match="changed after review"):
             deploy(approvals, request_id, target)
+
+
+async def test_a_file_swapped_for_a_link_is_never_read_or_deployed(tmp_path: Path) -> None:
+    """Generated code could replace a reviewed file with a link to a secret on the machine."""
+    from dev_team.review import render_release
+    from dev_team.workspace import UnsafeFile, read_regular
+
+    secret = tmp_path / "secret.key"
+    secret.write_text("PRIVATE KEY")
+    with ApprovalStore() as approvals:
+        request_id, workspace = await _approved_release(tmp_path, approvals)
+        approvals.decide(request_id, approved=True, by="ar")
+        source = workspace / "slugs" / "__init__.py"
+        source.unlink()
+        source.symlink_to(secret)
+        shown = dict(render_release(approvals.get(request_id).payload))
+        assert "symbolic link" in shown["slugs/__init__.py"]
+        assert "PRIVATE KEY" not in "".join(shown.values())
+        with pytest.raises(NotApproved, match="symbolic link"):
+            deploy(approvals, request_id, DirectoryDeployer(tmp_path / "out"))
+        assert approvals.get(request_id).consumed_at is None  # still usable after a rebuild
+        assert not (tmp_path / "out").exists()
+        with pytest.raises(UnsafeFile):
+            read_regular(workspace, "slugs/__init__.py")
+        linked_dir = tmp_path / "linked"
+        linked_dir.mkdir()
+        (workspace / "slugs").rename(tmp_path / "moved")
+        (workspace / "slugs").symlink_to(tmp_path / "moved")
+        with pytest.raises(UnsafeFile, match="symbolic link"):
+            read_regular(workspace, "slugs/other.py")
+        with pytest.raises(UnsafeFile, match="acceptable"):
+            read_regular(workspace, "../secret.key")
+        (workspace / "web").rename(tmp_path / "web-moved")
+        (workspace / "web").mkdir()
+        (workspace / "web" / "index.html").mkdir()
+        with pytest.raises(UnsafeFile, match="regular"):
+            read_regular(workspace, "web/index.html")
+
+
+async def test_build_stops_when_tests_plant_a_link(tmp_path: Path) -> None:
+    from dev_team.runner import TestResult
+
+    class Planting:
+        def run(self, workspace: Path, language: object = None) -> TestResult:
+            target = workspace / "slugs" / "__init__.py"
+            target.unlink()
+            target.symlink_to("/etc/hostname")
+            return TestResult(True, 0, "1 passed", 0.1)
+
+    with ApprovalStore() as approvals:
+        team = DevTeam(ScriptedLLM(mock("green-first-time")), Planting(), approvals, tmp_path)
+        result = await team.build("slugify")
+    assert result.status == "unsafe_workspace" and "symbolic link" in result.notes[0]
+
+
+def test_directory_deployer_refuses_a_link_at_the_target(tmp_path: Path) -> None:
+    from dev_team.pipeline import Release
+
+    target = tmp_path / "out"
+    (target / "pkg").mkdir(parents=True)
+    (target / "pkg" / "a.py").symlink_to(tmp_path / "elsewhere.py")
+    release = Release(run_id="r", brief="b", workspace=str(tmp_path), files={}, test_summary="")
+    with pytest.raises(ValueError, match="link is in the way"):
+        DirectoryDeployer(target).deploy(release, {"pkg/a.py": b"x"})
+    assert not (tmp_path / "elsewhere.py").exists()
 
 
 async def test_deploy_to_directory_once(tmp_path: Path) -> None:

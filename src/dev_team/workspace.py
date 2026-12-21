@@ -3,11 +3,18 @@
 The architect proposes paths; code decides whether they are acceptable. Builders may only write
 the files assigned to them, QA only writes tests, and the fixer may change code but never tests,
 so a failing test cannot be "fixed" by weakening it.
+
+Generated code runs (the tests) with write access to the workspace, so it could replace a planned
+file with a symbolic link to something else on the machine (a key, a token file). Workspace files
+are therefore only ever read as regular files inside the workspace (``read_regular``): a link is
+never followed into a prompt, a review page, a hash or a deploy.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
@@ -111,6 +118,41 @@ def validate_plan(plan: Plan) -> Plan:
     return plan
 
 
+class UnsafeFile(Exception):
+    """A planned file is a link, not a regular file, or lies outside the workspace."""
+
+
+def read_regular(root: Path, path: str) -> bytes | None:
+    """The bytes of ``root/path`` if it is a regular file inside ``root``; None if it is missing.
+
+    Raises UnsafeFile for a symbolic link (at the file or any folder above it), anything that is
+    not a regular file, or a path that leads outside ``root``.
+    """
+    base = root.resolve()
+    target = base / path
+    if check_path(path) is not None:
+        raise UnsafeFile(f"{path}: not an acceptable path")
+    current = base
+    for part in PurePosixPath(path).parts:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(info.st_mode):
+            raise UnsafeFile(f"{path}: is a symbolic link, which is never followed")
+    if not stat.S_ISREG(os.lstat(target).st_mode):
+        raise UnsafeFile(f"{path}: is not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(target, flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        return handle.read(MAX_FILE_BYTES + 1)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 class Workspace:
     def __init__(self, root: str | Path, plan: Plan) -> None:
         self.root = Path(root).resolve()
@@ -129,8 +171,12 @@ class Workspace:
             if len(file.content.encode()) > MAX_FILE_BYTES:
                 refused.append(f"{file.path}: larger than {MAX_FILE_BYTES} bytes")
                 continue
-            target = (self.root / file.path).resolve()
-            if not target.is_relative_to(self.root):  # pragma: no cover - check_path forbids it
+            target = self.root / file.path
+            inside = [p for p in target.parents if p.is_relative_to(self.root) and p != self.root]
+            if any(p.is_symlink() for p in (target, *inside)):
+                refused.append(f"{file.path}: a link is in the way; not written")
+                continue
+            if not target.resolve().is_relative_to(self.root):  # pragma: no cover - checked above
                 refused.append(f"{file.path}: outside the workspace")
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -138,19 +184,26 @@ class Workspace:
             written.append(file.path)
         return written, refused
 
+    def files(self, owners: set[Owner] | None = None) -> dict[str, bytes]:
+        """Planned files that exist, as bytes. Raises UnsafeFile if one has become a link."""
+        found = {}
+        for path, owner in sorted(self.owners.items()):
+            if owners is None or owner in owners:
+                data = read_regular(self.root, path)
+                if data is not None:
+                    found[path] = data
+        return found
+
     def missing(self) -> list[str]:
-        return [path for path in self.owners if not (self.root / path).is_file()]
+        present = self.files()
+        return [path for path in self.owners if path not in present]
 
     def read(self, owners: set[Owner] | None = None) -> dict[str, str]:
         return {
-            path: (self.root / path).read_text(encoding="utf-8")
-            for path, owner in self.owners.items()
-            if (owners is None or owner in owners) and (self.root / path).is_file()
+            path: data.decode("utf-8", errors="replace")
+            for path, data in self.files(owners).items()
         }
 
     def digest(self) -> dict[str, str]:
-        """sha256 of every planned file: what the reviewer approves and the deployer checks."""
-        return {
-            path: hashlib.sha256(content.encode()).hexdigest()
-            for path, content in sorted(self.read().items())
-        }
+        """sha256 of every planned file's bytes: what the reviewer approves and deploy checks."""
+        return {path: sha256(data) for path, data in self.files().items()}

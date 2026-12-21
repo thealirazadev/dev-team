@@ -71,3 +71,13 @@ jobs:
       - run: uv run pytest tests/test_production.py -k docker_sandbox -rs --no-cov
         env:
           DEV_TEAM_SANDBOX_IMAGE: dev-team-sandbox:ci
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # Known vulnerabilities in every locked dependency, dev tools included.
+      - run: uv export --frozen --all-groups --no-hashes --no-emit-project -o requirements.txt
+      - run: uvx pip-audit -r requirements.txt --disable-pip --no-deps --strict

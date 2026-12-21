@@ -32,7 +32,7 @@ from teamcore import (
 )
 
 from .runner import Runner, TestResult, summarize
-from .workspace import FileSet, Language, Owner, Plan, PlanRejected, Workspace
+from .workspace import FileSet, Language, Owner, Plan, PlanRejected, UnsafeFile, Workspace
 
 ARCHITECT = Agent(
     "architect",
@@ -126,6 +126,8 @@ class DevTeam:
                 result = await self._build(ctx, run_id, brief)
             except PlanRejected as exc:
                 result = BuildResult(run_id, "plan_rejected", None, notes=[str(exc)])
+            except UnsafeFile as exc:  # generated code swapped a file for a link: stop here
+                result = BuildResult(run_id, "unsafe_workspace", None, notes=[str(exc)])
             except (AgentOutputError, BudgetExceeded, LLMError) as exc:
                 result = BuildResult(run_id, "failed", None, notes=[str(exc)])
             span.set(status=result.status, tries=result.tries)
@@ -157,7 +159,7 @@ class DevTeam:
         if missing := workspace.missing():
             notes.append(f"missing files: {missing}")
 
-        result = self._test(workspace, plan.language)
+        result = await self._test(workspace, plan.language)
         tries = 0
         while not result.passed and tries < self.max_fix_tries:
             tries += 1
@@ -166,7 +168,7 @@ class DevTeam:
                 as_prompt(plan=plan, files=workspace.read(), test_output=result.output),
             )
             notes += workspace.write(fix, {Owner.BACKEND, Owner.FRONTEND})[1]
-            result = self._test(workspace, plan.language)
+            result = await self._test(workspace, plan.language)
 
         if not result.passed:
             return BuildResult(run_id, "tests_failing", workspace.root, tries, None, result, notes)
@@ -178,14 +180,16 @@ class DevTeam:
             files=workspace.digest(),
             test_summary=summarize(result.output, plan.language),
         )
-        request = self.approvals.request("release", f"run {run_id}: {plan.summary[:80]}", release)
+        request = await asyncio.to_thread(
+            self.approvals.request, "release", f"run {run_id}: {plan.summary[:80]}", release
+        )
         return BuildResult(
             run_id, "awaiting_review", workspace.root, tries, request.id, result, notes
         )
 
-    def _test(self, workspace: Workspace, language: Language) -> TestResult:
+    async def _test(self, workspace: Workspace, language: Language) -> TestResult:
         with self.tracer.span("tests", workspace=workspace.root.name, language=language) as span:
-            result = self.runner.run(workspace.root, language)
+            result = await asyncio.to_thread(self.runner.run, workspace.root, language)
             span.set(
                 passed=result.passed, exit_code=result.exit_code, seconds=round(result.seconds, 2)
             )
