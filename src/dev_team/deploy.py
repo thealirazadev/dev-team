@@ -1,19 +1,20 @@
 """Deploying a reviewed release.
 
 ``deploy`` refuses unless a person approved this release, the approval has not been used, and
-every file still matches the hash that was approved. Deployers write to a folder, commit to a new
-local git branch, or push a branch to GitHub and open a pull request. None of them merges:
-merging stays with your normal review process and branch protection.
+every file still matches the hash that was approved. The files are read once, as regular files
+(never through a link), checked against the approved hashes, and the deployer writes exactly those
+bytes: nothing on disk can change between the check and the deploy. Deployers write to a folder,
+commit to a new local git branch, or push a branch to GitHub and open a pull request. None of them
+merges: merging stays with your normal review process and branch protection.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import os
-import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -23,18 +24,29 @@ from teamcore import ApprovalStore, IntegrationError, NotApproved
 from teamcore.http import request
 
 from .pipeline import Release
+from .workspace import UnsafeFile, read_regular, sha256
+
+Files = Mapping[str, bytes]
 
 
 class Deployer(Protocol):
-    def deploy(self, release: Release, source: Path) -> str: ...
+    def deploy(self, release: Release, files: Files) -> str: ...
 
 
-def _digest(root: Path, paths: list[str]) -> dict[str, str]:
-    return {
-        p: hashlib.sha256((root / p).read_text(encoding="utf-8").encode()).hexdigest()
-        for p in sorted(paths)
-        if (root / p).is_file()
-    }
+def approved_files(release: Release) -> dict[str, bytes]:
+    """The release's files exactly as approved, or NotApproved if any is missing, has changed,
+    or has become a link."""
+    root = Path(release.workspace)
+    files: dict[str, bytes] = {}
+    for path, digest in sorted(release.files.items()):
+        try:
+            data = read_regular(root, path)
+        except UnsafeFile as exc:
+            raise NotApproved(f"{exc}; build and review again") from exc
+        if data is None or sha256(data) != digest:
+            raise NotApproved(f"{path} changed after review; build and review again")
+        files[path] = data
+    return files
 
 
 def deploy(approvals: ApprovalStore, request_id: str, deployer: Deployer) -> str:
@@ -42,25 +54,26 @@ def deploy(approvals: ApprovalStore, request_id: str, deployer: Deployer) -> str
     if request.kind != "release":
         raise NotApproved(f"{request_id} is not a release")
     release = Release.model_validate(request.payload)
-    source = Path(release.workspace)
-    if _digest(source, list(release.files)) != release.files:
-        raise NotApproved("files changed after review; build and review again")
+    files = approved_files(release)  # checked and held in memory from here on
     approvals.consume(request_id, release)
-    return deployer.deploy(release, source)
+    return deployer.deploy(release, files)
 
 
 class DirectoryDeployer:
     def __init__(self, target: str | Path) -> None:
         self.target = Path(target).resolve()
 
-    def deploy(self, release: Release, source: Path) -> str:
-        for path in release.files:
-            destination = (self.target / path).resolve()
-            if not destination.is_relative_to(self.target):  # pragma: no cover - paths are checked
+    def deploy(self, release: Release, files: Files) -> str:
+        for path, data in files.items():
+            destination = self.target / path
+            inside = [p for p in destination.parents if p.is_relative_to(self.target)]
+            if any(p.is_symlink() for p in (destination, *inside) if p != self.target):
+                raise ValueError(f"{path}: a link is in the way at the target")
+            if not destination.resolve().is_relative_to(self.target):  # pragma: no cover
                 raise ValueError(f"{path} escapes the target")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / path, destination)
-        return f"copied {len(release.files)} files to {self.target}"
+            destination.write_bytes(data)
+        return f"copied {len(files)} files to {self.target}"
 
 
 class GitBranchDeployer:
@@ -78,13 +91,13 @@ class GitBranchDeployer:
             text=True,
         ).stdout.strip()
 
-    def deploy(self, release: Release, source: Path) -> str:
+    def deploy(self, release: Release, files: Files) -> str:
         branch = f"{self.prefix}{release.run_id}"
         self._git("switch", "-c", branch)
-        DirectoryDeployer(self.repo).deploy(release, source)
-        self._git("add", "--", *release.files)
+        DirectoryDeployer(self.repo).deploy(release, files)
+        self._git("add", "--", *files)
         self._git("commit", "-m", f"Release {release.run_id}\n\n{release.brief[:500]}")
-        return f"committed {len(release.files)} files on {branch} in {self.repo}"
+        return f"committed {len(files)} files on {branch} in {self.repo}"
 
 
 class GitHubPRDeployer:
@@ -155,12 +168,12 @@ class GitHubPRDeployer:
             )
         return completed.stdout.strip()
 
-    def deploy(self, release: Release, source: Path) -> str:
+    def deploy(self, release: Release, files: Files) -> str:
         branch = f"{self.prefix}{release.run_id}"
         self._git("fetch", "--quiet", self.push_url, self.base)
         self._git("switch", "--quiet", "-c", branch, "FETCH_HEAD")
-        DirectoryDeployer(self.repo).deploy(release, source)
-        self._git("add", "--", *release.files)
+        DirectoryDeployer(self.repo).deploy(release, files)
+        self._git("add", "--", *files)
         title = f"Release {release.run_id}: {release.brief.splitlines()[0][:60]}"
         self._git("commit", "--quiet", "-m", f"{title}\n\n{release.brief[:2000]}")
         self._git("push", "--quiet", self.push_url, f"{branch}:{branch}")

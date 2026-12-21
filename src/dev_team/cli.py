@@ -17,7 +17,8 @@ from teamcore import ApprovalStatus, ApprovalStore, JSONLExporter, LLMSettings, 
 
 from . import settings
 from .deploy import Deployer, DirectoryDeployer, GitBranchDeployer, deploy
-from .pipeline import DevTeam, Release
+from .pipeline import DevTeam
+from .review import render_release
 from .runner import DockerRunner, LocalRunner, Runner
 
 
@@ -103,11 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                 for r in approvals.list_requests("release", ApprovalStatus.PENDING):
                     print(f"{r.id}  {r.subject}  ({len(r.payload['files'])} files)")
             elif args.command == "show":
-                release = Release.model_validate(approvals.get(args.request_id).payload)
-                for path in release.files:
-                    text = (Path(release.workspace) / path).read_text(encoding="utf-8")
-                    print(f"===== {path}\n{text}")
-                print(f"tests: {release.test_summary}")
+                for label, text in render_release(approvals.get(args.request_id).payload):
+                    print(f"===== {label}\n{text}")
             elif args.command in ("approve", "reject"):
                 approvals.decide(
                     args.request_id, approved=args.command == "approve", by=args.by, note=args.note
