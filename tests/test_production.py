@@ -172,7 +172,9 @@ def remote(tmp_path: Path) -> Iterator[tuple[Path, Path]]:
     yield bare, clone
 
 
-def release(tmp_path: Path, approvals: ApprovalStore) -> tuple[str, Release]:
+def release(
+    tmp_path: Path, approvals: ApprovalStore, brief: str = "Slugify helper\n\nLowercase a string."
+) -> tuple[str, Release]:
     work = tmp_path / "run"
     (work / "slugs").mkdir(parents=True)
     (work / "slugs" / "__init__.py").write_text("def slugify(s):\n    return s.lower()\n")
@@ -185,7 +187,7 @@ def release(tmp_path: Path, approvals: ApprovalStore) -> tuple[str, Release]:
     }
     rel = Release(
         run_id="abc123",
-        brief="Slugify helper\n\nLowercase a string.",
+        brief=brief,
         workspace=str(work),
         files=files,
         test_summary="3 passed",
@@ -246,6 +248,24 @@ def test_github_pr_failure_names_the_pushed_branch(
         deployer = GitHubPRDeployer(clone, "ar/demo", "t", push_url=str(bare))
         with pytest.raises(IntegrationError, match=r"release/abc123 was pushed.*422"):
             deploy(approvals, request_id, deployer)
+
+
+@respx.mock
+@pytest.mark.parametrize("brief", ["", "\n\n  \nSlugify helper"])
+def test_github_deploy_titles_any_brief(
+    tmp_path: Path, remote: tuple[Path, Path], brief: str
+) -> None:
+    bare, clone = remote
+    pulls = respx.post("https://api.github.com/repos/ar/demo/pulls").mock(
+        return_value=httpx.Response(201, json={"html_url": "https://github.com/ar/demo/pull/8"})
+    )
+    with ApprovalStore() as approvals:
+        request_id, _ = release(tmp_path, approvals, brief)
+        approvals.decide(request_id, approved=True, by="ar")
+        deployer = GitHubPRDeployer(clone, "ar/demo", "t", push_url=str(bare))
+        assert deploy(approvals, request_id, deployer).endswith("/pull/8")
+    title = json.loads(pulls.calls[0].request.content)["title"]
+    assert title == ("Release abc123: Slugify helper" if brief else "Release abc123")
 
 
 def test_github_deployer_settings_and_git_errors(tmp_path: Path) -> None:

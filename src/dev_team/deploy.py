@@ -179,7 +179,9 @@ class GitHubPRDeployer:
         self._git("switch", "--quiet", "-c", branch, "FETCH_HEAD")
         DirectoryDeployer(self.repo).deploy(release, files)
         self._git("add", "--", *files)
-        title = f"Release {release.run_id}: {release.brief.splitlines()[0][:60]}"
+        # The brief's first non-blank line; an empty brief must not fail after the push.
+        first = next((line.strip() for line in release.brief.splitlines() if line.strip()), "")
+        title = f"Release {release.run_id}: {first[:60]}" if first else f"Release {release.run_id}"
         message = f"{title}\n\n{release.brief[:2000]}"
         self._git("commit", "--quiet", "-m", message, "--", *files)  # never other staged work
         self._git("push", "--quiet", self.push_url, f"{branch}:{branch}")
