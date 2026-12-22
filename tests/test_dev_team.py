@@ -353,6 +353,11 @@ async def test_deploy_to_git_branch(tmp_path: Path) -> None:
     )
     subprocess.run([*git, "config", "user.name", "T"], check=True)
     subprocess.run([*git, "config", "user.email", "t@t.test"], check=True)
+    ran = tmp_path / "hook-ran"
+    for hook in ("pre-commit", "post-checkout", "post-commit"):
+        script = repo / ".git" / "hooks" / hook
+        script.write_text(f"#!/bin/sh\ntouch {ran}\n")
+        script.chmod(0o755)
     with ApprovalStore() as approvals:
         request_id, _ = await _approved_release(tmp_path, approvals)
         approvals.decide(request_id, approved=True, by="ar")
@@ -362,6 +367,7 @@ async def test_deploy_to_git_branch(tmp_path: Path) -> None:
         [*git, "log", "--name-only", "--format=%s"], capture_output=True, text=True
     ).stdout
     assert "slugs/__init__.py" in log and log.startswith("Release ")
+    assert not ran.exists()  # the generated files never meet the clone's hooks
 
 
 def test_cli_flow(

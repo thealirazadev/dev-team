@@ -27,6 +27,9 @@ from .pipeline import Release
 from .workspace import UnsafeFile, read_regular, sha256
 
 Files = Mapping[str, bytes]
+# The clone's hooks never run: tools they start (lint-staged, husky, pre-commit) read settings
+# from the working tree, where the generated files now are, and would run them on this machine.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 
 
 class Deployer(Protocol):
@@ -85,7 +88,7 @@ class GitBranchDeployer:
 
     def _git(self, *args: str) -> str:
         return subprocess.run(  # noqa: S603
-            ["git", "-C", str(self.repo), *args],  # noqa: S607
+            ["git", "-C", str(self.repo), *NO_HOOKS, *args],  # noqa: S607
             check=True,
             capture_output=True,
             text=True,
@@ -157,7 +160,7 @@ class GitHubPRDeployer:
 
     def _git(self, *args: str) -> str:
         completed = subprocess.run(  # noqa: S603
-            ["git", "-C", str(self.repo), *args],  # noqa: S607
+            ["git", "-C", str(self.repo), *NO_HOOKS, *args],  # noqa: S607
             capture_output=True,
             text=True,
             env=self._env(),
