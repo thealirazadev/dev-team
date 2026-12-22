@@ -63,7 +63,8 @@ APPROVERS="ar:a-long-random-token-1" uv run dev-team serve
 ```
 
 `/approvals` (HTTP Basic: reviewer name and token) lists releases waiting for review; each
-release page shows the brief, the test result and every file, with Approve and Reject.
+release page shows the brief, the test result and every file (each cut at 40,000 characters on
+screen; `dev-team show` prints the same), with Approve and Reject.
 `/api/approvals` offers the same decisions as JSON with the reviewer's token as a bearer token.
 Form posts carry a per-reviewer HMAC token and must come from the same origin. Set
 `DATABASE_URL` to Postgres when the review screen and `build` run on different machines.
@@ -134,9 +135,8 @@ if this copy drifts from the others; `scripts/sync_core.py` copies a change acro
   with backoff, jitter and `Retry-After`; other errors fail at once with the status. A request that
   creates something is never repeated once it may have taken effect.
 - **Observability.** Every step is a span and every model call records latency, tokens and outcome.
-  Set `OTEL_EXPORTER_OTLP_ENDPOINT` and traces and metrics go to any OpenTelemetry collector;
-  `deploy/` has a collector config, a Prometheus config and alert rules. Emails, phone numbers and
-  card-like numbers are masked before anything leaves the process.
+  Set `OTEL_EXPORTER_OTLP_ENDPOINT` and traces and metrics go to any OpenTelemetry collector.
+  Emails, phone numbers and card-like numbers are masked before anything leaves the process.
 - **Secrets from files.** Any secret setting also reads `<NAME>_FILE` (Docker and Kubernetes
   secrets), which wins over the variable.
 - **HTTP services.** Shared building blocks: bearer auth, rate limits and failed sign-in throttling
