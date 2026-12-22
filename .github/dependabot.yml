@@ -1,4 +1,4 @@
-# Monthly, grouped: one pull request for Python dependencies and one for GitHub Actions.
+# Monthly, grouped: one pull request each for Python dependencies, GitHub Actions and base images.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -14,4 +14,11 @@ updates:
       interval: monthly
     groups:
       actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      images:
         patterns: ["*"]
