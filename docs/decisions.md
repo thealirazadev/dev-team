@@ -81,11 +81,11 @@ The GitHub token reaches git through `GIT_CONFIG_*` environment variables as an 
 never appears in the remote URL, `.git/config`, a command line (visible in process lists) or an
 error message.
 
-## The clone's hooks don't run on generated files
+## The clone's hooks never see model-written files
 
 Deploying writes model-written files into a real clone and commits there. Hooks such as husky
 with lint-staged, or anything else a hook starts, read their settings from the working tree, so a
-generated `package.json` could run commands on the deploying machine, outside the sandbox and with
+model-written `package.json` could run commands on the deploying machine, outside the sandbox and with
 its tokens. The deployers run git with `core.hooksPath=/dev/null`; the repository's CI still checks
 the pull request.
 

@@ -367,7 +367,7 @@ async def test_deploy_to_git_branch(tmp_path: Path) -> None:
         [*git, "log", "--name-only", "--format=%s"], capture_output=True, text=True
     ).stdout
     assert "slugs/__init__.py" in log and log.startswith("Release ")
-    assert not ran.exists()  # the generated files never meet the clone's hooks
+    assert not ran.exists()  # the release files never meet the clone's hooks
 
 
 def test_cli_flow(

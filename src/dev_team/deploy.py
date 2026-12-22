@@ -28,7 +28,7 @@ from .workspace import UnsafeFile, read_regular, sha256
 
 Files = Mapping[str, bytes]
 # The clone's hooks never run: tools they start (lint-staged, husky, pre-commit) read settings
-# from the working tree, where the generated files now are, and would run them on this machine.
+# from the working tree, where the model-written files now are, and would run them on this machine.
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 
 
