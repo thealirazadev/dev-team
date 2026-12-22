@@ -30,7 +30,9 @@ flowchart LR
   can't be "fixed" by weakening it. The workspace's own pytest settings and any `conftest.py`
   outside `tests/` are ignored, so code can't deselect or skip tests either, and Python starts
   isolated, so a generated `pytest.py` or `sitecustomize.py` can't pose as the test runner and
-  print a pass. It gets three tries;
+  print a pass. Code under test can write to the workspace, so before every run (and before the
+  release is hashed) `tests/` is reset to exactly what QA wrote: a test edited or a `conftest.py`
+  added during one run never counts in the next. It gets three tries;
   then the run stops as `tests_failing` with the last output.
 - **Tests run in a controlled process.** `LocalRunner` scrubs the environment (API keys don't
   leak into generated code), sets a timeout and CPU, memory and file-size limits. For

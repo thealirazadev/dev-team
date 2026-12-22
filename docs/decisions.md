@@ -48,7 +48,9 @@ and `--confcutdir tests`, so a `pyproject.toml`, `pytest.ini` or `conftest.py` t
 can't add options, deselect tests or skip them, and a run where no test passed is a failure.
 Python starts with `-I`, so the workspace is not on the import path until pytest has loaded:
 a `pytest.py`, `sitecustomize.py` or `pluggy/` in the workspace can't replace pytest and print
-a passing summary. Code under test still runs in the same process as the tests, so this stops the easy routes, not
+a passing summary. Before every run, and before the release is hashed for review, `tests/` is
+reset to exactly the files QA wrote, so a test the code rewrote during one run, or a
+`conftest.py` it added there, is gone before the next. Code under test still runs in the same process as the tests, so this stops the easy routes, not
 a determined one; the review is the last check. Three tries is enough for a model to fix a real mistake and short enough that a
 stuck run stops quickly, with the output kept for a person.
 

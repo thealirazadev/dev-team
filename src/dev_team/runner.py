@@ -36,7 +36,7 @@ NODE_PATTERNS = ("tests/**/*.test.js", "tests/**/*.test.mjs", "tests/**/*.test.c
 # (pythonpath, an absolute path: with ``-c /dev/null`` a relative one would mean /dev), so the
 # tests still import the code they test.
 PYTEST_ARGS = (
-    *("-I", "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"),
+    *("-I", "-B", "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"),
     *("-c", "/dev/null", "--rootdir", ".", "--confcutdir", "tests", "tests"),
 )
 

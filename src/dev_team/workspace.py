@@ -174,6 +174,7 @@ class Workspace:
         self.root.mkdir(parents=True, exist_ok=True)
         self.plan = validate_plan(plan)
         self.owners = {spec.path: spec.owner for spec in plan.files}
+        self._tests: dict[str, str] = {}  # the tests exactly as QA wrote them
 
     def write(self, files: FileSet, allowed: set[Owner]) -> tuple[list[str], list[str]]:
         """Write files the given roles own. Returns (written, refused with reasons)."""
@@ -206,7 +207,35 @@ class Workspace:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(file.content)
             written.append(file.path)
+            if owner is Owner.TESTS:
+                self._tests[file.path] = file.content
         return written, refused
+
+    def restore_tests(self) -> None:
+        """Put back exactly the tests QA wrote and remove everything else under ``tests/``.
+
+        Code under test can write to the workspace, so during one run it could rewrite a test,
+        or add a ``conftest.py`` that reports failures as passes, and the next run would be
+        judged on those. Called before every run and before the release is hashed. Raises
+        UnsafeFile if a test can't be put back.
+        """
+        folder = self.root / "tests"
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            folder.unlink()
+        elif folder.is_dir():
+            for directory, folders, names in os.walk(folder, topdown=False):
+                here = Path(directory)
+                for name in names:
+                    (here / name).unlink()
+                for name in folders:
+                    path = here / name
+                    if path.is_symlink():
+                        path.unlink()
+                    else:
+                        path.rmdir()
+        tests = FileSet(files=[FileContent(path=p, content=c) for p, c in self._tests.items()])
+        if refused := self.write(tests, {Owner.TESTS})[1]:
+            raise UnsafeFile(f"tests could not be restored: {'; '.join(refused)}")
 
     def files(self, owners: set[Owner] | None = None) -> dict[str, bytes]:
         """Planned files that exist, as bytes. Raises UnsafeFile if one has become a link."""

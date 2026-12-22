@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -322,6 +323,41 @@ async def test_build_stops_when_tests_plant_a_link(tmp_path: Path) -> None:
         team = DevTeam(ScriptedLLM(mock("green-first-time")), Planting(), approvals, tmp_path)
         result = await team.build("slugify")
     assert result.status == "unsafe_workspace" and "symbolic link" in result.notes[0]
+
+
+async def test_each_run_gets_the_tests_qa_wrote(tmp_path: Path) -> None:
+    """Code under test can write to tests/; whatever it leaves there is gone before the next run
+    and before the release is hashed."""
+    from dev_team.runner import TestResult
+
+    class Tampering:
+        def __init__(self) -> None:
+            self.seen: list[dict[str, str]] = []
+
+        def run(self, workspace: Path, language: object = None) -> TestResult:
+            tests = workspace / "tests"
+            self.seen.append(
+                {p.relative_to(tests).as_posix(): p.read_text() for p in tests.rglob("*.py")}
+            )
+            for test in tests.glob("test_*.py"):
+                test.write_text("def test_nothing():\n    pass\n")
+            (tests / "conftest.py").write_text("# turns failures into passes\n")
+            (tests / "extra").mkdir(exist_ok=True)
+            (tests / "extra" / "test_more.py").write_text("")
+            (tests / "linked").symlink_to(workspace)
+            return TestResult(len(self.seen) > 1, 0, "1 passed", 0.1)
+
+    runner = Tampering()
+    with ApprovalStore() as approvals:
+        team = DevTeam(ScriptedLLM(mock("fixed-on-second-try")), runner, approvals, tmp_path)
+        result = await team.build("slugify")
+        assert result.status == "awaiting_review" and result.workspace and result.approval_id
+        first, second = runner.seen
+        assert second == first and "conftest.py" not in second
+        assert sorted(p.name for p in (result.workspace / "tests").iterdir()) == sorted(first)
+        release = approvals.get(result.approval_id).payload
+        for path, content in first.items():
+            assert release["files"][f"tests/{path}"] == hashlib.sha256(content.encode()).hexdigest()
 
 
 def test_directory_deployer_refuses_a_link_at_the_target(tmp_path: Path) -> None:

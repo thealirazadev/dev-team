@@ -172,6 +172,7 @@ class DevTeam:
 
         if not result.passed:
             return BuildResult(run_id, "tests_failing", workspace.root, tries, None, result, notes)
+        workspace.restore_tests()  # the reviewer reads, and approves, QA's tests as written
         release = Release(
             run_id=run_id,
             brief=brief,
@@ -188,6 +189,8 @@ class DevTeam:
         )
 
     async def _test(self, workspace: Workspace, language: Language) -> TestResult:
+        # The previous run's code may have edited the tests or added files under tests/.
+        workspace.restore_tests()
         with self.tracer.span("tests", workspace=workspace.root.name, language=language) as span:
             result = await asyncio.to_thread(self.runner.run, workspace.root, language)
             span.set(
