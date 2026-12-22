@@ -96,7 +96,9 @@ class GitBranchDeployer:
         self._git("switch", "-c", branch)
         DirectoryDeployer(self.repo).deploy(release, files)
         self._git("add", "--", *files)
-        self._git("commit", "-m", f"Release {release.run_id}\n\n{release.brief[:500]}")
+        # Only the release's paths: anything else already staged in the clone stays out of it.
+        message = f"Release {release.run_id}\n\n{release.brief[:500]}"
+        self._git("commit", "-m", message, "--", *files)
         return f"committed {len(files)} files on {branch} in {self.repo}"
 
 
@@ -175,7 +177,8 @@ class GitHubPRDeployer:
         DirectoryDeployer(self.repo).deploy(release, files)
         self._git("add", "--", *files)
         title = f"Release {release.run_id}: {release.brief.splitlines()[0][:60]}"
-        self._git("commit", "--quiet", "-m", f"{title}\n\n{release.brief[:2000]}")
+        message = f"{title}\n\n{release.brief[:2000]}"
+        self._git("commit", "--quiet", "-m", message, "--", *files)  # never other staged work
         self._git("push", "--quiet", self.push_url, f"{branch}:{branch}")
         url = asyncio.run(self._open_pr(branch, title, release))
         return f"opened {url}"

@@ -201,6 +201,8 @@ def test_github_deploy_pushes_a_branch_and_opens_a_pr(
         with pytest.raises(NotApproved):
             deploy(approvals, request_id, deployer)
         approvals.decide(request_id, approved=True, by="ar")
+        (clone / "notes.txt").write_text("work in progress\n")
+        git(clone, "add", "notes.txt")  # staged in the clone, not part of the release
         assert deploy(approvals, request_id, deployer) == "opened https://github.com/ar/demo/pull/7"
         with pytest.raises(NotApproved):  # an approval deploys once
             deploy(approvals, request_id, deployer)
@@ -208,6 +210,8 @@ def test_github_deploy_pushes_a_branch_and_opens_a_pr(
     assert log.splitlines()[0] == "Ali Raza|Release abc123: Slugify helper"
     assert git(bare, "show", "release/abc123:CHANGELOG.md") == "newer"  # based on the remote main
     assert "slugify" in git(bare, "show", "release/abc123:slugs/__init__.py")
+    pushed = git(bare, "ls-tree", "-r", "--name-only", "release/abc123").split()
+    assert "notes.txt" not in pushed
     body = json.loads(pulls.calls[0].request.content)
     assert (body["head"], body["base"], body["draft"]) == ("release/abc123", "main", True)
     assert "`slugs/__init__.py`" in body["body"] and "3 passed" in body["body"]
