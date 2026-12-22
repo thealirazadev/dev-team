@@ -65,6 +65,7 @@ jobs:
           persist-credentials: false
       - run: docker build -t dev-team .
       - run: docker run --rm dev-team eval
+      - run: docker run --rm -e DATABASE_URL=/tmp/check.db dev-team db upgrade
 
   sandbox:
     runs-on: ubuntu-latest

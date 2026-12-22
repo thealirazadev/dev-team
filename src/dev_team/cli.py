@@ -1,4 +1,5 @@
-"""The ``dev-team`` command line: build, review, show, approve, reject, deploy, serve, eval.
+"""The ``dev-team`` command line: build, review, show, approve, reject, deploy, serve,
+eval, db.
 
 Environment (see .env.example): ``LLM_*`` for the model; ``DEV_WORKDIR`` (default var/dev) for
 workspaces; ``DATABASE_URL`` for the approvals (default SQLite in the workdir); ``GITHUB_TOKEN``
@@ -13,7 +14,15 @@ import asyncio
 import sys
 from pathlib import Path
 
-from teamcore import ApprovalStatus, ApprovalStore, JSONLExporter, LLMSettings, Tracer, configure
+from teamcore import (
+    ApprovalStatus,
+    ApprovalStore,
+    JSONLExporter,
+    LLMSettings,
+    Tracer,
+    configure,
+    schema,
+)
 
 from . import settings
 from .deploy import Deployer, DirectoryDeployer, GitBranchDeployer, deploy
@@ -49,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--workers", type=int, default=1)
     sub.add_parser("eval", help="run the offline eval set (runs real pytest)")
+    schema.add_cli(sub)
     args = parser.parse_args(argv)
 
     if args.command == "eval":
@@ -73,6 +83,13 @@ def main(argv: list[str] | None = None) -> int:
             proxy_headers=True,
         )
         return 0
+
+    if args.command == "db":
+        engine = settings.engine()
+        try:
+            return schema.run_cli(args, engine, (schema.CORE,))
+        finally:
+            engine.dispose()
 
     configure("dev-team")
     workdir = settings.workdir()

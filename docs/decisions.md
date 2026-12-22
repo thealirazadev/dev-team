@@ -121,10 +121,9 @@ check) calls it through a worker thread. One slow query never stalls every other
 
 ## Lists are paged, startup is race-free, clients are closed
 
-Every list endpoint takes `limit` (at most 500) and `offset`. Tables are created through
-`teamcore.create_tables`, which holds a Postgres advisory lock, so several workers starting at
-once can't race to create the same table. HTTP clients, pools and engines are closed when the
-service shuts down.
+Every list endpoint takes `limit` (at most 500) and `offset`. Schemas are migrated under a lock
+(next section), so several workers starting at once can't race to create the same table. HTTP
+clients, pools and engines are closed when the service shuts down.
 
 ## Generated code never chooses what gets deployed
 
@@ -142,3 +141,24 @@ launcher (no `preexec_fn`, which is unsafe in a threaded server), and kills the 
 timeout. The Docker runner names each container and kills it on a timeout, because killing the
 `docker` client alone leaves the container running. Containers get no swap on top of their
 memory cap and a file-size limit.
+
+## Schemas change through migrations
+
+Tables used to be created with `create_all`, which adds missing tables but never changes one that
+exists: a new column would silently be missing on every existing deployment. The core's tables
+(approvals, rate limit windows) have an Alembic history in `src/teamcore/migrations` with its own
+version table. It is part of the vendored core, identical in every repository. This team has no
+tables of its own yet; a team history would sit next to its code with its own version table, as in
+the other agent repos.
+
+Stores migrate on first use (`DB_AUTO_MIGRATE`, on by default): on Postgres in one transaction under
+an advisory lock, so replicas starting together take turns and the rest find nothing to do; on
+SQLite through a lock file next to the database. Where the application's database role should not
+change the schema, set `DB_AUTO_MIGRATE=false`, run `dev-team db upgrade` as a release step, and
+stores refuse to start against an older schema instead of failing on a missing column later.
+`dev-team db check` exits non-zero when a migration is pending.
+
+The first revision of each history creates only missing tables, so databases made by `create_all`
+before this change are taken over with no manual step. Tests build each schema from its migrations
+on SQLite and Postgres and fail if the result differs from the table definitions in code, so a model
+change without its migration can't merge.
