@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -358,6 +359,37 @@ async def test_each_run_gets_the_tests_qa_wrote(tmp_path: Path) -> None:
         release = approvals.get(result.approval_id).payload
         for path, content in first.items():
             assert release["files"][f"tests/{path}"] == hashlib.sha256(content.encode()).hexdigest()
+
+
+def test_restoring_tests_replaces_whatever_stands_at_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dev_team.workspace import FileContent, UnsafeFile
+
+    workspace = Workspace(tmp_path / "ws", plan())
+    test_path = next(s.path for s in plan().files if s.owner is Owner.TESTS)
+    workspace.write(FileSet(files=[FileContent(path=test_path, content="# qa\n")]), {Owner.TESTS})
+    tests, elsewhere = workspace.root / "tests", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("not ours")
+    for replace in ("link", "file"):
+        shutil.rmtree(tests)
+        if replace == "link":
+            tests.symlink_to(elsewhere, target_is_directory=True)
+        else:
+            tests.write_text("not a folder")
+        workspace.restore_tests()
+        assert tests.is_dir() and not tests.is_symlink()
+        assert (workspace.root / test_path).read_text() == "# qa\n"
+    assert (elsewhere / "keep.txt").read_text() == "not ours"  # a link is never followed
+    (tests / "stuck").mkdir()
+
+    def refuse(self: Path) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "rmdir", refuse)
+    with pytest.raises(UnsafeFile, match="could not be reset"):
+        workspace.restore_tests()
 
 
 def test_directory_deployer_refuses_a_link_at_the_target(tmp_path: Path) -> None:

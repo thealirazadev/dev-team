@@ -220,19 +220,22 @@ class Workspace:
         UnsafeFile if a test can't be put back.
         """
         folder = self.root / "tests"
-        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
-            folder.unlink()
-        elif folder.is_dir():
-            for directory, folders, names in os.walk(folder, topdown=False):
-                here = Path(directory)
-                for name in names:
-                    (here / name).unlink()
-                for name in folders:
-                    path = here / name
-                    if path.is_symlink():
-                        path.unlink()
-                    else:
-                        path.rmdir()
+        try:
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                folder.unlink()  # a link is removed, never followed
+            elif folder.is_dir():
+                for directory, folders, names in os.walk(folder, topdown=False):
+                    here = Path(directory)
+                    for name in names:
+                        (here / name).unlink()
+                    for name in folders:
+                        path = here / name
+                        if path.is_symlink():
+                            path.unlink()
+                        else:
+                            path.rmdir()
+        except OSError as exc:  # e.g. a folder the code made unreadable
+            raise UnsafeFile(f"tests could not be reset: {exc}") from exc
         tests = FileSet(files=[FileContent(path=p, content=c) for p, c in self._tests.items()])
         if refused := self.write(tests, {Owner.TESTS})[1]:
             raise UnsafeFile(f"tests could not be restored: {'; '.join(refused)}")
