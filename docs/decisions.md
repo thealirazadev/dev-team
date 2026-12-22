@@ -43,7 +43,11 @@ pipeline with an explicit cap, because only the pipeline knows what a second att
 ## Tests are the specification
 
 QA writes the tests and the fixer may only change code, so a failing test cannot be "fixed" by
-weakening it. Three tries is enough for a model to fix a real mistake and short enough that a
+weakening it. Code also can't change how tests are collected: pytest runs with `-c /dev/null`
+and `--confcutdir tests`, so a `pyproject.toml`, `pytest.ini` or `conftest.py` the fixer writes
+can't add options, deselect tests or skip them, and a run where no test passed is a failure.
+Code under test still runs in the same process as the tests, so this stops the easy routes, not
+a determined one; the review is the last check. Three tries is enough for a model to fix a real mistake and short enough that a
 stuck run stops quickly, with the output kept for a person.
 
 ## The local runner is not a sandbox

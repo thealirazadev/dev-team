@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from dev_team import api, cli, settings
 from dev_team.deploy import GitHubPRDeployer, deploy
 from dev_team.pipeline import Release
-from dev_team.runner import NODE_PATTERNS, DockerRunner, LocalRunner, summarize
+from dev_team.runner import NODE_PATTERNS, PYTEST_ARGS, DockerRunner, LocalRunner, summarize
 from dev_team.workspace import FileSpec, Language, Owner, Plan, PlanRejected, validate_plan
 from teamcore import ApprovalStatus, ApprovalStore, IntegrationError, MemoryRateLimiter, NotApproved
 from teamcore.web import Reviewers
@@ -101,7 +101,7 @@ def test_docker_commands_per_language(tmp_path: Path) -> None:
     assert "NODE_OPTIONS=--max-old-space-size=384" in node
     assert node[-6:] == ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
     python = runner.command(tmp_path)
-    assert python[-7:] == ["python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
+    assert python[-len(PYTEST_ARGS) - 1 :] == ["python", *PYTEST_ARGS]
     assert "NODE_OPTIONS=--max-old-space-size=896" in DockerRunner(memory="1g").command(
         tmp_path, Language.NODE
     )

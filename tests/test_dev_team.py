@@ -121,6 +121,27 @@ def test_local_runner_scrubs_env_and_times_out(
     assert not result.passed and "TIMEOUT" in result.output
 
 
+def test_code_cannot_change_how_tests_run_or_pass(tmp_path: Path) -> None:
+    """Pytest settings and conftest.py files outside tests/ are code the fixer may edit, so they
+    are ignored; a run where every test is skipped is not a pass."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "calc.py").write_text("def double(x):\n    return x\n")
+    (tmp_path / "tests" / "test_calc.py").write_text(
+        "from calc import double\n\ndef test_double():\n    assert double(2) == 4\n"
+    )
+    assert not LocalRunner().run(tmp_path).passed
+    (tmp_path / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = "--co"\n')
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --deselect tests/test_calc.py\n")
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\n\ndef pytest_collection_modifyitems(items):\n"
+        "    for item in items:\n        item.add_marker(pytest.mark.skip)\n"
+    )
+    assert not LocalRunner().run(tmp_path).passed
+    (tmp_path / "tests" / "conftest.py").write_bytes((tmp_path / "conftest.py").read_bytes())
+    skipped = LocalRunner().run(tmp_path)
+    assert skipped.exit_code == 0 and not skipped.passed
+
+
 def test_docker_command_is_locked_down(tmp_path: Path) -> None:
     command = DockerRunner().command(tmp_path, name="run-1")
     for flag in ["--network", "none", "--read-only", "--cap-drop", "ALL", "--pids-limit"]:

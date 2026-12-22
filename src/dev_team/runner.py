@@ -8,7 +8,7 @@ security boundary. For code from a model in production, use ``DockerRunner``: no
 read-only root, capped memory (no extra swap), processes and file size, and the workspace as the
 only writable mount; a container that times out is killed, not left running.
 
-A run with no tests counts as a failure: "nothing ran" must never read as "all passed".
+A run in which no test passed counts as a failure: "nothing ran" must never read as "all passed".
 """
 
 from __future__ import annotations
@@ -28,7 +28,15 @@ from typing import Protocol
 from .workspace import Language
 
 NODE_PATTERNS = ("tests/**/*.test.js", "tests/**/*.test.mjs", "tests/**/*.test.cjs")
+# The workspace's own pytest settings (pyproject.toml, pytest.ini, setup.cfg, tox.ini) and any
+# conftest.py outside tests/ are ignored: files the fixer may change must not decide which tests
+# run or how they are reported.
+PYTEST_ARGS = (
+    *("-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"),
+    *("-c", "/dev/null", "--rootdir", ".", "--confcutdir", "tests", "tests"),
+)
 _NODE_COUNT = re.compile(r"^\S*\s*(tests|pass|fail) (\d+)\s*$", re.MULTILINE)
+_PYTEST_PASSED = re.compile(r"\b[1-9]\d* passed\b")
 
 
 @dataclass(frozen=True)
@@ -64,8 +72,9 @@ def _judge(exit_code: int, output: str, language: Language) -> bool:
         return False
     if language is Language.NODE:
         counts = {name: int(n) for name, n in _NODE_COUNT.findall(output)}
-        return counts.get("tests", 0) > 0 and counts.get("fail", 1) == 0
-    return True  # pytest exits 5 when it collects no tests
+        return counts.get("pass", 0) > 0 and counts.get("fail", 1) == 0
+    # At least one test passed: a run where everything was skipped or deselected ran nothing.
+    return _PYTEST_PASSED.search(summarize(output)) is not None
 
 
 # Runs as ``python -c LAUNCHER cpu_seconds memory_bytes command...``: sets the limits on itself,
@@ -114,7 +123,7 @@ class LocalRunner:
     def command(self, language: Language = Language.PYTHON) -> list[str]:
         if language is Language.NODE:
             return ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
-        return [sys.executable, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"]
+        return [sys.executable, *PYTEST_ARGS]
 
     def run(self, workspace: Path, language: Language = Language.PYTHON) -> TestResult:
         env = {
@@ -166,7 +175,7 @@ class DockerRunner:
             tool += ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
         else:
             tool = ["-e", "PYTHONPATH=/work", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image]
-            tool += ["python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
+            tool += ["python", *PYTEST_ARGS]
         return [
             "docker",
             "run",

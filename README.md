@@ -27,16 +27,17 @@ flowchart LR
 - **Ownership.** Builders can only write the files assigned to them; QA only writes tests. Files
   outside a role's assignment are refused and noted.
 - **The fixer cannot touch tests.** It may change code and web files only, so a failing test
-  can't be "fixed" by weakening it. It gets three tries; then the run stops as `tests_failing`
-  with the last output.
+  can't be "fixed" by weakening it. The workspace's own pytest settings and any `conftest.py`
+  outside `tests/` are ignored, so code can't deselect or skip tests either. It gets three tries;
+  then the run stops as `tests_failing` with the last output.
 - **Tests run in a controlled process.** `LocalRunner` scrubs the environment (API keys don't
   leak into generated code), sets a timeout and CPU, memory and file-size limits. For
   model-written code in production use `--docker`: no network, read-only root, dropped
   capabilities, pids and memory caps, and the workspace as the only writable mount. Build the
   image from `sandbox.Dockerfile` (Python with pytest, and Node 22); CI builds it and runs real
   Python and Node projects in it, including a check that the network is unreachable.
-- **"No tests ran" is a failure.** pytest exits non-zero when it collects nothing; a Node run
-  that reports zero tests is treated the same way.
+- **"No tests ran" is a failure.** A run counts as green only if at least one test passed and
+  none failed, so a run that collects nothing or skips everything is not a pass.
 - **Review binds to the exact files.** A green build becomes an approval carrying the SHA-256 of
   every file. `deploy` refuses if the approval is missing or used, or if any file changed after
   review. The GitHub deployer pushes a branch based on the current base branch and opens a draft
