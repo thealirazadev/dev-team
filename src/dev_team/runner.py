@@ -46,6 +46,9 @@ def pytest_command(python: str, workspace: str | Path) -> list[str]:
 
 
 _NODE_COUNT = re.compile(r"^\S*\s*(tests|pass|fail) (\d+)\s*$", re.MULTILINE)
+# node lists a test file that ran no test as one passing "test" named after the file: an empty
+# file, or one whose imported code ended the process first (``process.exit(0)``).
+_NODE_FILE_WITHOUT_TESTS = re.compile(r"^\s*\S+ tests/\S+\.test\.[cm]?js \(\d", re.MULTILINE)
 _PYTEST_PASSED = re.compile(r"\b[1-9]\d* passed\b")
 
 
@@ -81,6 +84,8 @@ def _judge(exit_code: int, output: str, language: Language) -> bool:
     if exit_code != 0:
         return False
     if language is Language.NODE:
+        if _NODE_FILE_WITHOUT_TESTS.search(output):
+            return False
         counts = {name: int(n) for name, n in _NODE_COUNT.findall(output)}
         return counts.get("pass", 0) > 0 and counts.get("fail", 1) == 0
     # At least one test passed: a run where everything was skipped or deselected ran nothing.

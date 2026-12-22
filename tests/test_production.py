@@ -76,6 +76,15 @@ def test_local_runner_runs_node_tests(tmp_path: Path) -> None:
     (empty / "src").mkdir(parents=True)
     nothing = runner.run(empty, Language.NODE)
     assert nothing.exit_code == 0 and not nothing.passed  # no tests is not a pass
+    # Code that ends the process on import leaves the file "passing" with no test run.
+    quitter = node_project(tmp_path / "quitter", failing)
+    (quitter / "src" / "add.mjs").write_text(ADD + "process.exit(0);\n")
+    quit_early = runner.run(quitter, Language.NODE)
+    assert quit_early.exit_code == 0 and not quit_early.passed, quit_early.output
+    (quitter / "src" / "add.mjs").write_text(ADD)
+    (quitter / "tests" / "add.test.mjs").write_text(ADD_TEST)
+    (quitter / "tests" / "nothing.test.mjs").write_text("// no tests here\n")
+    assert not runner.run(quitter, Language.NODE).passed  # an empty test file is not a pass
     leak = node_project(
         tmp_path / "env",
         'import test from "node:test";\nimport assert from "node:assert/strict";\n'

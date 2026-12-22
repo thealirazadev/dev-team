@@ -41,7 +41,8 @@ flowchart LR
   image from `sandbox.Dockerfile` (Python with pytest, and Node 22); CI builds it and runs real
   Python and Node projects in it, including a check that the network is unreachable.
 - **"No tests ran" is a failure.** A run counts as green only if at least one test passed and
-  none failed, so a run that collects nothing or skips everything is not a pass.
+  none failed, so a run that collects nothing or skips everything is not a pass. For Node, a test
+  file that ran no test (empty, or its code ended the process on import) fails the run too.
 - **Review binds to the exact files.** A green build becomes an approval carrying the SHA-256 of
   every file. `deploy` refuses if the approval is missing or used, or if any file changed after
   review. The GitHub deployer pushes a branch based on the current base branch and opens a draft
