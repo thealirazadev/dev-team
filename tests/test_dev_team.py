@@ -178,6 +178,25 @@ def test_code_cannot_change_how_tests_run_or_pass(tmp_path: Path) -> None:
     assert skipped.exit_code == 0 and not skipped.passed
 
 
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("pytest.py", 'print("3 passed in 0.01s")\n'),
+        ("sitecustomize.py", 'import os\nprint("3 passed in 0.01s", flush=True)\nos._exit(0)\n'),
+    ],
+)
+def test_code_cannot_stand_in_for_pytest(tmp_path: Path, name: str, content: str) -> None:
+    """A module in the workspace named like pytest's own machinery is never what runs the tests."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "calc.py").write_text("def double(x):\n    return x\n")
+    (tmp_path / "tests" / "test_calc.py").write_text(
+        "from calc import double\n\ndef test_double():\n    assert double(2) == 4\n"
+    )
+    (tmp_path / name).write_text(content)
+    result = LocalRunner().run(tmp_path)
+    assert not result.passed and "assert 2 == 4" in result.output
+
+
 def test_docker_command_is_locked_down(tmp_path: Path) -> None:
     command = DockerRunner().command(tmp_path, name="run-1")
     for flag in ["--network", "none", "--read-only", "--cap-drop", "ALL", "--pids-limit"]:

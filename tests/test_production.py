@@ -101,7 +101,7 @@ def test_docker_commands_per_language(tmp_path: Path) -> None:
     assert "NODE_OPTIONS=--max-old-space-size=384" in node
     assert node[-6:] == ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
     python = runner.command(tmp_path)
-    assert python[-len(PYTEST_ARGS) - 1 :] == ["python", *PYTEST_ARGS]
+    assert python[-len(PYTEST_ARGS) - 3 :] == ["python", *PYTEST_ARGS, "-o", "pythonpath=/work"]
     assert "NODE_OPTIONS=--max-old-space-size=896" in DockerRunner(memory="1g").command(
         tmp_path, Language.NODE
     )

@@ -30,11 +30,21 @@ from .workspace import Language
 NODE_PATTERNS = ("tests/**/*.test.js", "tests/**/*.test.mjs", "tests/**/*.test.cjs")
 # The workspace's own pytest settings (pyproject.toml, pytest.ini, setup.cfg, tox.ini) and any
 # conftest.py outside tests/ are ignored: files the fixer may change must not decide which tests
-# run or how they are reported.
+# run or how they are reported. Python starts isolated (-I), so the workspace is not on the path
+# while pytest itself loads: a generated pytest.py, sitecustomize.py or pluggy/ can't stand in for
+# the real ones and print a passing result. ``pytest_command`` then has pytest add the workspace
+# (pythonpath, an absolute path: with ``-c /dev/null`` a relative one would mean /dev), so the
+# tests still import the code they test.
 PYTEST_ARGS = (
-    *("-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"),
+    *("-I", "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"),
     *("-c", "/dev/null", "--rootdir", ".", "--confcutdir", "tests", "tests"),
 )
+
+
+def pytest_command(python: str, workspace: str | Path) -> list[str]:
+    return [python, *PYTEST_ARGS, "-o", f"pythonpath={workspace}"]
+
+
 _NODE_COUNT = re.compile(r"^\S*\s*(tests|pass|fail) (\d+)\s*$", re.MULTILINE)
 _PYTEST_PASSED = re.compile(r"\b[1-9]\d* passed\b")
 
@@ -77,8 +87,9 @@ def _judge(exit_code: int, output: str, language: Language) -> bool:
     return _PYTEST_PASSED.search(summarize(output)) is not None
 
 
-# Runs as ``python -c LAUNCHER cpu_seconds memory_bytes command...``: sets the limits on itself,
-# then becomes the test command, which inherits them.
+# Runs as ``python -I -c LAUNCHER cpu_seconds memory_bytes command...`` (isolated, so no module
+# from the workspace runs in it): sets the limits on itself, then becomes the test command, which
+# inherits them.
 LAUNCHER = """
 import os, resource, sys
 cpu, memory = int(sys.argv[1]), int(sys.argv[2])
@@ -120,10 +131,12 @@ class LocalRunner:
         self.cpu_seconds = cpu_seconds
         self.memory_bytes = memory_mb * 1024 * 1024
 
-    def command(self, language: Language = Language.PYTHON) -> list[str]:
+    def command(
+        self, language: Language = Language.PYTHON, workspace: Path | None = None
+    ) -> list[str]:
         if language is Language.NODE:
             return ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
-        return [sys.executable, *PYTEST_ARGS]
+        return pytest_command(sys.executable, (workspace or Path.cwd()).resolve())
 
     def run(self, workspace: Path, language: Language = Language.PYTHON) -> TestResult:
         env = {
@@ -139,9 +152,17 @@ class LocalRunner:
         if language is Language.NODE:
             env["NODE_OPTIONS"] = f"--max-old-space-size={self.memory_bytes // (1024 * 1024)}"
             memory = 0
-        command = self.command(language)
+        command = self.command(language, workspace)
         if sys.platform == "linux":
-            command = [sys.executable, "-c", LAUNCHER, str(self.cpu_seconds), str(memory), *command]
+            command = [
+                sys.executable,
+                "-I",
+                "-c",
+                LAUNCHER,
+                str(self.cpu_seconds),
+                str(memory),
+                *command,
+            ]
         started = time.perf_counter()
         code, output, timed_out = _run_group(command, cwd=workspace, env=env, timeout=self.timeout)
         seconds = time.perf_counter() - started
@@ -175,7 +196,7 @@ class DockerRunner:
             tool += ["node", "--test", "--test-reporter=spec", *NODE_PATTERNS]
         else:
             tool = ["-e", "PYTHONPATH=/work", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image]
-            tool += ["python", *PYTEST_ARGS]
+            tool += pytest_command("python", "/work")
         return [
             "docker",
             "run",

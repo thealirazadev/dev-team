@@ -28,7 +28,9 @@ flowchart LR
   outside a role's assignment are refused and noted.
 - **The fixer cannot touch tests.** It may change code and web files only, so a failing test
   can't be "fixed" by weakening it. The workspace's own pytest settings and any `conftest.py`
-  outside `tests/` are ignored, so code can't deselect or skip tests either. It gets three tries;
+  outside `tests/` are ignored, so code can't deselect or skip tests either, and Python starts
+  isolated, so a generated `pytest.py` or `sitecustomize.py` can't pose as the test runner and
+  print a pass. It gets three tries;
   then the run stops as `tests_failing` with the last output.
 - **Tests run in a controlled process.** `LocalRunner` scrubs the environment (API keys don't
   leak into generated code), sets a timeout and CPU, memory and file-size limits. For
