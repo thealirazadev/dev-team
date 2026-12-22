@@ -5,9 +5,10 @@ the files assigned to them, QA only writes tests, and the fixer may change code 
 so a failing test cannot be "fixed" by weakening it.
 
 Generated code runs (the tests) with write access to the workspace, so it could replace a planned
-file with a symbolic link to something else on the machine (a key, a token file). Workspace files
-are therefore only ever read as regular files inside the workspace (``read_regular``): a link is
-never followed into a prompt, a review page, a hash or a deploy.
+file with a symbolic or hard link to something else on the machine (a key, a token file), or with
+a pipe that blocks forever. Workspace files are therefore only ever read as regular files inside
+the workspace with a single link (``read_regular``), and written as new files: a link is never
+followed into a prompt, a review page, a hash or a deploy, and never written through.
 """
 
 from __future__ import annotations
@@ -125,8 +126,9 @@ class UnsafeFile(Exception):
 def read_regular(root: Path, path: str) -> bytes | None:
     """The bytes of ``root/path`` if it is a regular file inside ``root``; None if it is missing.
 
-    Raises UnsafeFile for a symbolic link (at the file or any folder above it), anything that is
-    not a regular file, or a path that leads outside ``root``.
+    Raises UnsafeFile for a symbolic link (at the file or any folder above it), a hard link,
+    anything that is not a regular file, a file over ``MAX_FILE_BYTES``, or a path that leads
+    outside ``root``.
     """
     base = root.resolve()
     target = base / path
@@ -141,12 +143,25 @@ def read_regular(root: Path, path: str) -> bytes | None:
             return None
         if stat.S_ISLNK(info.st_mode):
             raise UnsafeFile(f"{path}: is a symbolic link, which is never followed")
-    if not stat.S_ISREG(os.lstat(target).st_mode):
-        raise UnsafeFile(f"{path}: is not a regular file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(target, flags)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(target, flags)
+    except OSError as exc:  # a socket, or a link swapped in since the walk above
+        raise UnsafeFile(f"{path}: can't be opened as a regular file ({exc.strerror})") from exc
+    info = os.fstat(descriptor)  # what was opened, not what the path pointed to earlier
+    problem = None
+    if not stat.S_ISREG(info.st_mode):
+        problem = "is not a regular file"
+    elif info.st_nlink != 1:
+        problem = "has other hard links, which are never followed"
+    if problem:
+        os.close(descriptor)
+        raise UnsafeFile(f"{path}: {problem}")
     with os.fdopen(descriptor, "rb") as handle:
-        return handle.read(MAX_FILE_BYTES + 1)
+        data = handle.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise UnsafeFile(f"{path}: larger than {MAX_FILE_BYTES} bytes")
+    return data
 
 
 def sha256(data: bytes) -> str:
@@ -179,8 +194,17 @@ class Workspace:
             if not target.resolve().is_relative_to(self.root):  # pragma: no cover - checked above
                 refused.append(f"{file.path}: outside the workspace")
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(file.content, encoding="utf-8")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # A new file every time: never write through a hard link or into a pipe.
+                target.unlink(missing_ok=True)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                descriptor = os.open(target, flags, 0o666)
+            except OSError as exc:
+                refused.append(f"{file.path}: {exc.strerror or exc}; not written")
+                continue
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(file.content)
             written.append(file.path)
         return written, refused
 

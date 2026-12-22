@@ -105,6 +105,42 @@ def test_workspace_ownership(tmp_path: Path) -> None:
     assert "a link is in the way" in refused[0] and not outside.exists()
 
 
+def test_workspace_never_writes_or_reads_through_hard_links_or_pipes(tmp_path: Path) -> None:
+    """Tests run with write access to the workspace and could leave a hard link to a file
+    elsewhere, a pipe that blocks forever, or a folder where a planned file goes."""
+    import os
+
+    from dev_team.workspace import UnsafeFile, read_regular
+
+    root = tmp_path / "ws"
+    ws = Workspace(root, plan())
+    secret = tmp_path / "secret.key"
+    secret.write_text("PRIVATE KEY")
+    (root / "slugs").mkdir()
+    os.link(secret, root / "slugs" / "__init__.py")
+    with pytest.raises(UnsafeFile, match="hard links"):
+        read_regular(root, "slugs/__init__.py")
+    update = FileSet(files=[FileContent(path="slugs/__init__.py", content="x = 1\n")])
+    assert ws.write(update, {Owner.BACKEND}) == (["slugs/__init__.py"], [])
+    assert secret.read_text() == "PRIVATE KEY" and ws.read() == {"slugs/__init__.py": "x = 1\n"}
+
+    (root / "slugs" / "__init__.py").unlink()
+    os.mkfifo(root / "slugs" / "__init__.py")
+    with pytest.raises(UnsafeFile, match="not a regular file"):
+        read_regular(root, "slugs/__init__.py")
+    assert ws.write(update, {Owner.BACKEND})[0] == ["slugs/__init__.py"]
+
+    (root / "slugs" / "__init__.py").unlink()
+    (root / "slugs" / "__init__.py").mkdir()
+    written, refused = ws.write(update, {Owner.BACKEND})
+    assert written == [] and "not written" in refused[0]
+
+    (root / "slugs" / "__init__.py").rmdir()
+    (root / "slugs" / "__init__.py").write_text("x" * 300_000)
+    with pytest.raises(UnsafeFile, match="larger than"):
+        read_regular(root, "slugs/__init__.py")
+
+
 def test_local_runner_scrubs_env_and_times_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
